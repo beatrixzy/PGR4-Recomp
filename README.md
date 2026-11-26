@@ -12,6 +12,7 @@ This project intends to port Project Gotham Racing 4 to PC / any x86_64 hardware
 * Some reflections on the road in Ultrawide will be offset - side effect of the Ultrawide implementation
 * Tire screeching noises from doing drifts are missing / abnormally quiet - tried to resolve but couldn't find the cause
 * Minor audio issues, music may double up or freeze at times - Unknown cause
+* Shifting is still bugged above 60 FPS, will be fixing in v2.1
 
 ## Current Progress
 * Check out the status [here!](https://github.com/beatrixzy/PGR4-Recomp/blob/main/Status.md)
