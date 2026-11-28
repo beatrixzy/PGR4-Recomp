@@ -15,5 +15,5 @@
 - [X] v1.2 - Include crowd patches
 - [x] v1.2.1 - SDK update + experimental audio patches
 - [x] v2 - Quality of life patches, Native Rendering and Netplay
-- [-] v3 - Optimisations, Xrevive support, with console compatibility, fixes for shifting + other graphical bugs + ARM macOS, Linux & Windows builds for those who have machines with those requirements.
+- [ ] v3 - Optimisations, Xrevive support, with console compatibility, fixes for shifting + other graphical bugs + ARM macOS, Linux & Windows builds for those who have machines with those requirements.
 - [ ] v4 - Introduction of the modding framework
