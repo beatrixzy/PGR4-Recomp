@@ -7,7 +7,7 @@
 * Press the "Play" button in the launcher.
 * The game should launch! Any other video options can be changed by going into Options > Game Adjustments, FXAA, MSAA, FOV Adjustment, Wheel Adjustments, Button Remapping are all included in there!
 
-## How to run on SteamOS:
+## How to run on SteamOS / Linux:
 * Go into Desktop Mode
 * Follow the same extracting game file steps as Windows, you may need to use Proton to get them to work.
 * Add ``pgr4_launcher.exe`` to Steam, do not remove it from the parent directory with ``pgr4_recompiled.exe`` else the launcher will NOT work, this handles all of the launch arguments, and even has controller support!
@@ -16,4 +16,4 @@
 * Once ready, press "Play" and enjoy!
 
 ### Please Note:
-Steps are due to change as this project evolves, these are just steps for how to get it up and running on Windows and SteamOS, other operating systems will have steps placed in here once their builds are confirmed working.
+Steps are due to change as this project evolves, these are just steps for how to get it up and running on Windows and SteamOS / Linux, other operating systems will have steps placed in here once their builds are confirmed working.
