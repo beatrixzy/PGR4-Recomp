@@ -6,7 +6,7 @@ This project intends to port Project Gotham Racing 4 to PC / any x86_64 hardware
 
 ## AI Disclaimer: AI was used in the development of v2, to get features implemented, everything else was human made, I wanted to make this all myself, but v2 would have taken much, much longer, apologies if this is a let down for some.
 
-## As of v2's release, I am now on a break from PGR4, other projects of mine (that have currently not been publicised) will still be getting updates.
+## As of v2's release, I am now on a break from PGR4, Project Crinacle and Project Crinkle Type D will still be getting updates.
 
 ## Current **known** issues
 * Some reflections on the road in Ultrawide will be offset - side effect of the Ultrawide implementation
