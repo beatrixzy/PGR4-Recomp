@@ -15,5 +15,8 @@
 * Launch the launcher, this includes all adjustment features you need.
 * Once ready, press "Play" and enjoy!
 
+## How to run on macOS (ARM Only):
+* TBD (build is in progress)
+
 ### Please Note:
 Steps are due to change as this project evolves, these are just steps for how to get it up and running on Windows and SteamOS / Linux, other operating systems will have steps placed in here once their builds are confirmed working.
