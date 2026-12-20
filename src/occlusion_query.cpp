@@ -14,6 +14,8 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <mutex>
+#include <thread>
 
 #include <rex/hook.h>
 #include <rex/memory/utils.h>
@@ -23,17 +25,23 @@
 REX_EXTERN(__imp__D3DQuery_GetData);
 
 namespace {
-// Debug: an `occlusion.off` file next to the exe restores the original
-// (checked once a second).
-bool Disabled() {
-  static std::atomic<int64_t> next{0};
-  static std::atomic<bool> off{false};
-  const int64_t now = std::chrono::steady_clock::now().time_since_epoch().count();
-  if (now >= next.load(std::memory_order_relaxed)) {
-    next = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::seconds(1)).count();
-    off = std::filesystem::exists("occlusion.off");
+// Debug: an `occlusion.off` file next to the exe restores the original. A
+// background thread checks for it once a second, so the game thread (which
+// queries every lamp every frame) never waits on the file system.
+std::atomic<bool> g_off{false};
+
+void PollOff() {
+  for (;;) {
+    std::error_code ec;
+    g_off.store(std::filesystem::exists("occlusion.off", ec), std::memory_order_relaxed);
+    std::this_thread::sleep_for(std::chrono::seconds(1));
   }
-  return off;
+}
+
+bool Disabled() {
+  static std::once_flag poller;
+  std::call_once(poller, [] { std::thread(PollOff).detach(); });
+  return g_off.load(std::memory_order_relaxed);
 }
 
 constexpr uint32_t kOcclusionQuery = 9;

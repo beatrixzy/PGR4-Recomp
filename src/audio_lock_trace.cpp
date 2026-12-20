@@ -71,17 +71,24 @@ void Watchdog() {
   }
 }
 
-// Debug: a `locktrace.off` file next to the exe skips the tracing
-// (checked once a second).
-bool TraceOff() {
-  static std::atomic<int64_t> next{0};
-  static std::atomic<bool> off{false};
-  const int64_t now = std::chrono::steady_clock::now().time_since_epoch().count();
-  if (now >= next.load(std::memory_order_relaxed)) {
-    next = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::seconds(1)).count();
-    off = std::filesystem::exists("locktrace.off");
+// Debug: a `locktrace.off` file next to the exe skips the tracing. A
+// background thread checks for it once a second: checking from the hooks
+// put a file system call on the audio and main threads, which can block for
+// milliseconds (antivirus scans, Proton's path lookup).
+std::atomic<bool> g_trace_off{false};
+
+void PollTraceOff() {
+  for (;;) {
+    std::error_code ec;
+    g_trace_off.store(std::filesystem::exists("locktrace.off", ec), std::memory_order_relaxed);
+    std::this_thread::sleep_for(std::chrono::seconds(1));
   }
-  return off;
+}
+
+bool TraceOff() {
+  static std::once_flag poller;
+  std::call_once(poller, [] { std::thread(PollTraceOff).detach(); });
+  return g_trace_off.load(std::memory_order_relaxed);
 }
 
 } // namespace
