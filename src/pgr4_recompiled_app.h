@@ -130,6 +130,18 @@ protected:
     return name;
   }
 
+  // The window starts with the cursor always visible (the SDK's default), so
+  // it sat over the game. Auto-hide: it disappears after 2 s without mouse
+  // movement and comes back when the mouse moves (F3/F4 overlays, launcher
+  // style menus). Mouse capture (mnk input) still hides it outright and
+  // returns to this when released. UI thread.
+  void HideCursorWhenIdle() {
+    if (auto *w = window()) {
+      w->SetCursorAutoHideDelayMs(2000);
+      w->SetCursorVisibility(rex::ui::Window::CursorVisibility::kAutoHidden);
+    }
+  }
+
   static constexpr uint32_t kGeometryWarsTitleId = 0x4D5307F9;
   bool boot_gw_ = false;
   bool boot_gw_arcade_ = false;
@@ -147,6 +159,7 @@ protected:
       pgr4::gpu::Video::CreateHostDevice(window()->GetNativeWindowHandle());
     }
     InstallOverlayDrawHook();
+    HideCursorWhenIdle();
   }
 
   // Title id is known once the module is loaded; the guest has not run yet.
@@ -281,6 +294,8 @@ protected:
     }
   }
 
+  void OnPreLaunchModule() override { HideCursorWhenIdle(); }
+
   void OnShutdown() override { native_graphics_ = nullptr; }
 
   std::unique_ptr<rex::ui::AchievementNotificationDialog>
@@ -297,5 +312,7 @@ private:
       config.gpu_plugin = "xenos";
     }
   }
+
+  void OnPreLaunchModule() override { HideCursorWhenIdle(); }
 #endif
 };

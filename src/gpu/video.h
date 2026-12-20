@@ -58,6 +58,11 @@ public:
   // unset, the swapchain's when narrower than 16:9 (the Steam Deck's 16:10).
   // 0 keeps 16:9. Fixed at the first call, after the swapchain exists.
   static double DisplayAspect();
+  // Refresh rate of the display the game window is on, in Hz, exact (59.94
+  // stays 59.94; the highest rate on a variable refresh display). Read every
+  // 2 s on a background thread, so moving the window to another monitor is
+  // picked up; 0 until known.
+  static double DisplayRefreshRate();
 
   // D3DDevice_Swap: finish and present the frame being recorded. source is
   // the guest front buffer's host copy (drawn letterboxed into the swapchain,

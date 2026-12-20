@@ -98,8 +98,18 @@ namespace pgr4 {
 bool WalkCameraActive(); // walk_camera_pace.cpp
 } // namespace pgr4
 
-REXCVAR_DEFINE_INT32(frame_rate_limit, 60, "PGR4",
-                     "Frames per second the game may run at (0: unlimited; the 360 runs PGR4 at 30)");
+REXCVAR_DEFINE_BOOL(memory_report, false, "PGR4",
+                    "Log what each renderer cache holds every 600 frames, to find what grows (walks every cache: "
+                    "a small hitch each time)");
+
+REXCVAR_DEFINE_DOUBLE(frame_rate_limit, 60.0, "PGR4",
+                      "Frames per second the game may run at: any value (58 for a 60 Hz variable refresh "
+                      "display, 59.94 for a 59.94 Hz TV), 0 unlimited, -1 match the display (see vrr). The 360 "
+                      "runs PGR4 at 30; above 60 shifting breaks");
+REXCVAR_DEFINE_BOOL(vrr, false, "PGR4",
+                    "Variable refresh display (G-Sync, FreeSync, HDMI VRR): with frame_rate_limit -1, keep the "
+                    "limit a little under the refresh rate (59 at 60 Hz) so the display keeps following the game "
+                    "instead of falling back to vsync");
 REXCVAR_DEFINE_INT32(internal_resolution, 720, "PGR4",
                      "Internal rendering height: 720 (native), 1080, 1440 or 2160; every render target is scaled "
                      "by this over 720");
@@ -5015,24 +5025,68 @@ void ExecResolve(uint32_t device, uint32_t flags, uint32_t source_rect, uint32_t
 }
 
 // Holds each Swap to the frame_rate_limit, like the 360's presentation
-// interval holds PGR4 to 30 fps. A late frame moves the schedule instead of
-// letting the next ones catch up in a burst.
+// interval holds PGR4 to 30 fps. A frame later than kPaceTolerance moves the
+// schedule to start from now, so the frame after it gets a full period
+// instead of a short catch-up one (a 26 ms frame used to be followed by a
+// 7 ms one at 60 fps). Small lateness keeps the schedule so the average rate
+// does not drift.
+constexpr auto kPaceTolerance = std::chrono::microseconds(1500);
+
+// frame_rate_limit -1: the limit that suits the display, at most 60 (above
+// it shifting breaks; a 60.4 Hz panel keeps its 60.4).
+// - vrr: a little under the refresh rate (hz - hz^2/3600, the usual
+//   variable refresh cap: 59 at 60 Hz; faster displays stay at 60), so frames never
+//   reach the display's ceiling, where it stops adapting and vsync takes over.
+// - otherwise: the refresh rate divided by the smallest whole number that
+//   brings it to 60 or under (60 at 60 Hz, 59.94 at 59.94, 60 at 120, 48 at
+//   144, 55 at 165), so every frame is shown for the same number of
+//   refreshes. Below 45 that is too slow (75 Hz would give 37.5): 60 then.
+// Unknown refresh rate: 60.
+static double AutoFrameRateLimit() {
+  const double hz = Video::DisplayRefreshRate();
+  if (hz < 20.0) {
+    return 60.0;
+  }
+  if (REXCVAR_GET(vrr)) {
+    return std::min(hz - hz * hz / 3600.0, 60.0);
+  }
+  // The 0.01 slack keeps 60.01 Hz panels at their own rate rather than a
+  // flat 60, which would slowly drift against the display.
+  const double divided = hz / std::ceil(hz / 60.0 - 0.01);
+  return divided >= 45.0 ? divided : std::min(hz, 60.0);
+}
+
 static void PaceFrame() {
   using Clock = std::chrono::steady_clock;
   static Clock::time_point next;
-  static HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                               TIMER_ALL_ACCESS);
-  int32_t limit = REXCVAR_GET(frame_rate_limit);
-  if (pgr4::WalkCameraActive() && (limit <= 0 || limit > 30)) {
-    limit = 30;
+  // High resolution timers need Windows 10 1803+. Without one, a plain timer
+  // (or Sleep) only wakes on the system tick, 15.6 ms by default, which
+  // breaks a 60 fps limit: raise the tick to 1 ms for that case.
+  static HANDLE timer = [] {
+    HANDLE t = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!t) {
+      timeBeginPeriod(1);
+      t = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+      REXGPU_INFO("PGR4 D3D12: no high resolution timer, frame pacing uses a 1 ms system tick");
+    }
+    return t;
+  }();
+  double limit = REXCVAR_GET(frame_rate_limit);
+  if (limit < 0.0) {
+    limit = AutoFrameRateLimit();
   }
-  if (limit <= 0) {
+  // The garage walk camera breaks above 30 fps: half the limit (29.97 at
+  // 59.94, so frames stay in step with the display), or 30 when unlimited.
+  if (pgr4::WalkCameraActive()) {
+    limit = limit <= 0.0 ? 30.0 : limit / std::ceil(limit / 30.0 - 0.01);
+  }
+  if (limit <= 0.0) {
     next = {};
     return;
   }
   const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / limit));
   auto now = Clock::now();
-  if (next == Clock::time_point{} || now - next > period) {
+  if (next == Clock::time_point{} || now - next > kPaceTolerance) {
     next = now;
   }
   // Sleep to within a millisecond of the deadline, then spin the rest.
@@ -5173,6 +5227,61 @@ static const uint16_t *ReadGammaRamp(uint32_t device) {
   return ramp.data();
 }
 
+// Debug trigger files (hide.tex, skip.ps, dump.now, render_thread.mode) are
+// read by PollDebugFiles on its own thread every 100 ms. They used to be
+// opened on every Swap, on the game and render threads, where a failed open
+// can take milliseconds (Defender scanning, Proton's path lookup) and showed
+// up as random frame time spikes.
+static std::atomic<uint32_t> g_debug_hide_texture{0};
+static std::atomic<uint64_t> g_debug_skip_ps{0};
+static std::atomic<int> g_debug_dump_request{0}; // frames to dump, 0: none
+static std::atomic<int> g_debug_thread_mode{0};   // render_thread.mode
+
+static void PollDebugFiles() {
+  for (;;) {
+    unsigned base = 0;
+    if (std::FILE *f = std::fopen("hide.tex", "rb")) {
+      if (std::fscanf(f, "%x", &base) != 1) {
+        base = 0;
+      }
+      std::fclose(f);
+    }
+    g_debug_hide_texture.store(base, std::memory_order_relaxed);
+
+    unsigned long long key = 0;
+    if (std::FILE *f = std::fopen("skip.ps", "rb")) {
+      if (std::fscanf(f, "%llx", &key) != 1) {
+        key = 0;
+      }
+      std::fclose(f);
+    }
+    g_debug_skip_ps.store(key, std::memory_order_relaxed);
+
+    // dump.now may hold a frame count; two frames by default since some
+    // effects (the rear-view mirror) alternate.
+    if (std::FILE *f = std::fopen("dump.now", "rb")) {
+      int frames = 2;
+      if (std::fscanf(f, "%d", &frames) != 1 || frames < 1) {
+        frames = 2;
+      }
+      std::fclose(f);
+      std::remove("dump.now");
+      g_debug_dump_request.store(frames, std::memory_order_relaxed);
+    }
+
+    int mode = 0;
+    if (std::FILE *f = std::fopen("render_thread.mode", "rb")) {
+      if (std::fscanf(f, "%d", &mode) != 1) {
+        mode = 0;
+      }
+      std::fclose(f);
+    }
+    g_debug_thread_mode.store(mode, std::memory_order_relaxed);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+}
+
 void ExecSwap(uint32_t device, uint32_t front_buffer) {
   auto &s = state();
   g_profile = REXCVAR_GET(renderer_profile);
@@ -5198,7 +5307,10 @@ void ExecSwap(uint32_t device, uint32_t front_buffer) {
                   s.textures.size(), s.sets.size(), st.indexed_ns * 1e-6 / 600.0, st.indexed_draws / 600,
                   st.new_stream_sets / 600);
     }
-    // Memory: what each cache holds, to find what grows.
+    // Memory: what each cache holds, to find what grows. Behind the
+    // memory_report option: walking every cache under the pool lock every
+    // 600 frames is a periodic hitch (every 10 s at 60 fps).
+    if (REXCVAR_GET(memory_report)) {
     uint64_t buffer_bytes = 0, texture_bytes = 0, pool_bytes = 0;
     size_t pooled = 0;
     for (const auto &[key, b] : s.buffers) {
@@ -5222,6 +5334,7 @@ void ExecSwap(uint32_t device, uint32_t front_buffer) {
                 pmc.PrivateUsage >> 20, s.buffers.size(), buffer_bytes >> 20, pooled, pool_bytes >> 20,
                 s.textures.size(), texture_bytes >> 20, s.resolved.size(), s.render_targets.size(),
                 s.framebuffers.size(), s.pipelines.size(), s.sets.size(), s.stream_sets.size());
+    }
     g_stream_stats = {};
   }
   Video::PresentSource source;
@@ -5267,26 +5380,9 @@ void ExecSwap(uint32_t device, uint32_t front_buffer) {
     }
   }
   s.dumping = false;
-  // Debug: hide.tex (a hex texture base address) binds a placeholder in its
-  // place, read every frame so textures can be compared live.
-  s.hide_texture = 0;
-  if (std::FILE *f = std::fopen("hide.tex", "rb")) {
-    unsigned base = 0;
-    if (std::fscanf(f, "%x", &base) == 1) {
-      s.hide_texture = base;
-    }
-    std::fclose(f);
-  }
-  // Debug: skip.ps (a hex pixel shader key, as dumps print it) skips every
-  // draw using that shader, to find which draws a part of the scene is.
-  s.skip_ps = 0;
-  if (std::FILE *f = std::fopen("skip.ps", "rb")) {
-    unsigned long long key = 0;
-    if (std::fscanf(f, "%llx", &key) == 1) {
-      s.skip_ps = key;
-    }
-    std::fclose(f);
-  }
+  // Debug: hide.tex and skip.ps, as PollDebugFiles last read them.
+  s.hide_texture = g_debug_hide_texture.load(std::memory_order_relaxed);
+  s.skip_ps = g_debug_skip_ps.load(std::memory_order_relaxed);
   // --dump_after=<seconds>: dump one frame that long after the first one, for
   // machines where creating dump.now is awkward (Steam Deck).
   static const auto start = std::chrono::steady_clock::now();
@@ -5300,15 +5396,8 @@ void ExecSwap(uint32_t device, uint32_t front_buffer) {
   // Two frames in a row: some effects (the rear-view mirror) alternate.
   // dump.now may hold a frame count instead, to catch an intermittent frame.
   static int dump_frames_left = 0;
-  if (std::FILE *f = std::fopen("dump.now", "rb"); f || timed) {
-    int frames = 2;
-    if (f) {
-      if (std::fscanf(f, "%d", &frames) != 1 || frames < 1) {
-        frames = 2;
-      }
-      std::fclose(f);
-      std::remove("dump.now");
-    }
+  if (const int requested = g_debug_dump_request.exchange(0, std::memory_order_relaxed); requested > 0 || timed) {
+    const int frames = requested > 0 ? requested : 2;
     dump_frames_left = std::min(frames, 64);
     s.dump_seq = 0;
     if (g_pgr4_title.load(std::memory_order_relaxed)) {
@@ -5606,13 +5695,7 @@ bool Threaded() {
 void SyncLocked(RenderQueue &q);
 
 void ReadThreadMode() {
-  int mode = 0;
-  if (std::FILE *f = std::fopen("render_thread.mode", "rb")) {
-    if (std::fscanf(f, "%d", &mode) != 1) {
-      mode = 0;
-    }
-    std::fclose(f);
-  }
+  const int mode = g_debug_thread_mode.load(std::memory_order_relaxed); // PollDebugFiles
   if (mode != g_thread_mode.load(std::memory_order_relaxed)) {
     // With render_ahead a frame may still be recording: finish it first.
     if (REXCVAR_GET(render_thread)) {
@@ -6057,6 +6140,7 @@ void WatchForStackDump() {
 void Renderer::Swap(uint32_t device, uint32_t front_buffer) {
   static const bool watching = [] {
     std::thread(WatchForStackDump).detach();
+    std::thread(PollDebugFiles).detach();
     return true;
   }();
   (void)watching;
